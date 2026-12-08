@@ -556,6 +556,13 @@ export default {
 
     if (request.method !== 'GET') return json({ error: 'Method not allowed' }, 405);
 
+    if (url.pathname === '/api/health' && url.searchParams.has('probe')) {
+      // Reports how Socrata answers this Worker with and without the app token (never the token itself).
+      const q = `${SODA}${CENSUS}.json?%24limit=1&%24select=dot_number&%24%24exclude_system_fields=true`;
+      const tok = typeof env.SOCRATA_APP_TOKEN === 'string' ? env.SOCRATA_APP_TOKEN.trim() : '';
+      const hit = async (headers) => { try { const r = await fetch(q, { headers, signal: AbortSignal.timeout(8000) }); return r.status; } catch (e) { return 'error:' + String((e && e.message) || e).slice(0, 40); } };
+      return json({ tokenSet: Boolean(tok), tokenLength: tok.length, withToken: tok ? await hit({ 'X-App-Token': tok }) : null, anonymous: await hit({}) }, 200, { 'cache-control': 'no-store' });
+    }
     if (url.pathname === '/api/health') return json({ ok: true, liveFmcsa: Boolean(env.FMCSA_WEB_KEY), bulk: Boolean(env.DOTLOOKUP_KEY), federal: Boolean(env.SAM && env.SAM_MCP_TOKEN) });
 
     if (url.pathname === '/api/federal') {
