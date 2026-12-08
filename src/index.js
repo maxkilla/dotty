@@ -624,7 +624,7 @@ export default {
           new Promise((_, rej) => setTimeout(() => rej(new Error('deadline')), 22000)),
         ]);
       } catch (e) {
-        return (await serveStale()) || json({ error: 'FMCSA data is temporarily unavailable. Try again in a minute.' }, 502);
+        return (await serveStale()) || json({ error: 'FMCSA data is temporarily unavailable. Try again in a minute.', detail: String((e && e.message) || e).slice(0, 80) }, 502);
       }
       if (r.status >= 500) return (await serveStale()) || json(r.body, r.status, { 'cache-control': 'no-store' });
       const res = json(r.body, r.status, r.status === 200 && r.cacheable ? { 'cache-control': 'public, max-age=300, s-maxage=3600' } : { 'cache-control': 'no-store' });
