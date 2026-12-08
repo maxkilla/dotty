@@ -43,13 +43,16 @@ const json = (body, status = 200, headers = {}) =>
   });
 
 // Socrata latency is erratic, so every query gets a short timeout and one retry.
-async function soda(env, params, { timeout = 8000, retries = 1, dataset = CENSUS } = {}) {
+let socrataTokenRejected = false; // per-isolate: stop sending a token Socrata has refused
+export async function soda(env, params, { timeout = 8000, retries = 1, dataset = CENSUS } = {}) {
   const url = new URL(`${SODA}${dataset}.json`);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
-  const headers = { accept: 'application/json' };
-  if (env.SOCRATA_APP_TOKEN) headers['X-App-Token'] = env.SOCRATA_APP_TOKEN;
+  const token = typeof env.SOCRATA_APP_TOKEN === 'string' ? env.SOCRATA_APP_TOKEN.trim() : '';
   let err;
-  for (let i = 0; i <= retries; i++) {
+  for (let i = 0; i <= retries + 1; i++) {
+    const headers = { accept: 'application/json' };
+    const useToken = token && !socrataTokenRejected;
+    if (useToken) headers['X-App-Token'] = token;
     try {
       const res = await fetch(url, {
         headers,
@@ -58,6 +61,8 @@ async function soda(env, params, { timeout = 8000, retries = 1, dataset = CENSUS
       });
       if (res.ok) return await res.json();
       err = new Error(`Census ${res.status}`);
+      // A bad app token makes Socrata refuse every query. Fall back to anonymous access instead of failing.
+      if (res.status === 403 && useToken) { socrataTokenRejected = true; continue; }
       if (res.status < 500 && res.status !== 429) break;
     } catch (e) {
       err = e;
@@ -562,12 +567,12 @@ export default {
       const cache = typeof caches !== 'undefined' ? caches.default : null;
       const cacheKey = new Request(`${url.origin}/_f/1?name=${encodeURIComponent(name.toUpperCase())}`);
       if (cache) { const hit = await cache.match(cacheKey); if (hit) return hit; }
-      const call = async (tool, args) => {
+      const call = async (tool, args, timeout = 15000) => {
         const res = await env.SAM.fetch('https://sam-gov-mcp.internal/api/tool', {
           method: 'POST',
           headers: { authorization: 'Bearer ' + env.SAM_MCP_TOKEN, 'content-type': 'application/json' },
           body: JSON.stringify({ name: tool, args }),
-          signal: AbortSignal.timeout(12000),
+          signal: AbortSignal.timeout(timeout),
         });
         if (!res.ok) throw new Error('http_' + res.status);
         const j = await res.json();
@@ -576,7 +581,7 @@ export default {
       };
       const [e, o] = await Promise.allSettled([
         call('sam_check_exclusions', { query: name }),
-        call('ofac_screen_entity', { name, minMatchQuality: 'strong', limit: 5 }),
+        call('ofac_screen_entity', { name, minMatchQuality: 'strong', limit: 5 }, 40000),
       ]);
       const out = normalizeFederal(e.status === 'fulfilled' ? e.value : null, o.status === 'fulfilled' ? o.value : null);
       if (!out.available) return json({ error: 'Federal checks are temporarily unavailable.' }, 502, { 'cache-control': 'no-store' });

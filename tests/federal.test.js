@@ -66,3 +66,18 @@ test('/api/health reports federal only with binding and token', async () => {
   assert.equal(await h({}), false);
   assert.equal(await h(mkEnv(async () => new Response('{}'))), true);
 });
+
+import { soda } from '../src/index.js';
+test('soda falls back to anonymous when Socrata rejects the app token', async () => {
+  const real = globalThis.fetch; const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push(Boolean(init.headers['X-App-Token']));
+    return init.headers['X-App-Token'] ? new Response('{"message":"Invalid app_token specified"}', { status: 403 }) : new Response('[{"dot_number":"1"}]');
+  };
+  try {
+    assert.deepEqual(await soda({ SOCRATA_APP_TOKEN: ' bad ' }, { $limit: '1' }), [{ dot_number: '1' }]);
+    assert.deepEqual(calls, [true, false]);
+    await soda({ SOCRATA_APP_TOKEN: 'bad' }, { $limit: '1' }); // remembered: no token sent again
+    assert.equal(calls[calls.length - 1], false);
+  } finally { globalThis.fetch = real; }
+});
