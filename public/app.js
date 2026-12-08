@@ -313,7 +313,7 @@ function fedBody(f) {
     h('h4', {}, 'SAM.gov exclusions'),
     h('ul', { class: 'dl-flags' }, fedLeg(ex, 'No active exclusion found under this name.', `Possible active exclusion (${ex.count} record${ex.count === 1 ? '' : 's'}). Verify the company and UEI.`, exItems)),
     h('h4', {}, 'OFAC sanctions lists'),
-    h('ul', { class: 'dl-flags' }, fedLeg(of, 'No strong name match on the SDN or Consolidated lists.', 'Possible sanctions-list name match. Verify against OFAC\u2019s Sanctions List Search.', ofItems)),
+    h('ul', { class: 'dl-flags' }, fedLeg(of, `No strong name match on the SDN or Consolidated lists${of.weak ? ` (${of.weak} weak partial-name matches ignored)` : ''}.`, 'Possible sanctions-list name match. Verify against OFAC\u2019s Sanctions List Search.', ofItems)),
     h('p', { class: 'fine' }, 'Name screens only: a match can be a different company, and no match is not a clearance. ',
       'Sources: ', h('a', { href: 'https://sam.gov', target: '_blank', rel: 'noopener noreferrer' }, 'SAM.gov'), ' exclusions and ',
       h('a', { href: 'https://sanctionssearch.ofac.treas.gov', target: '_blank', rel: 'noopener noreferrer' }, 'OFAC'),

@@ -23,6 +23,9 @@ test('normalizeFederal: clear, hit, and failed legs', () => {
   assert.equal(hit.exclusions.matches.length, 1);
   assert.equal(hit.ofac.matches.length, 1);
   assert.equal(hit.ofac.potential, true);
+  const weakOnly = normalizeFederal(null, { result: 'potential_matches', matchCount: 41, matches: [] });
+  assert.equal(weakOnly.ofac.potential, false);
+  assert.equal(weakOnly.ofac.weak, 41);
 
   const half = normalizeFederal(null, { result: 'no_name_match' });
   assert.equal(half.exclusions.checked, false);

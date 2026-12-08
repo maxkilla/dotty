@@ -760,7 +760,6 @@ export function normalizeFederal(excl, ofac) {
   const sanctions = ofac && typeof ofac === 'object'
     ? {
       checked: true,
-      potential: ofac.result === 'potential_matches',
       count: Number(ofac.matchCount) || 0,
       listDate: (ofac.snapshot && ofac.snapshot.publishedDate) || null,
       matches: (Array.isArray(ofac.matches) ? ofac.matches : []).filter((m) => m && (m.matchQuality === 'exact' || m.matchQuality === 'strong')).slice(0, 5).map((m) => ({
@@ -769,5 +768,7 @@ export function normalizeFederal(excl, ofac) {
       })),
     }
     : { checked: false };
+  // Only strong or exact name matches count as a hit; weak ones are noise for a business name.
+  if (sanctions.checked) { sanctions.potential = sanctions.matches.length > 0; sanctions.weak = Math.max(0, sanctions.count - sanctions.matches.length); }
   return { available: exclusions.checked || sanctions.checked, exclusions, ofac: sanctions };
 }
