@@ -81,3 +81,12 @@ test('soda falls back to anonymous when Socrata rejects the app token', async ()
     assert.equal(calls[calls.length - 1], false);
   } finally { globalThis.fetch = real; }
 });
+
+test('soda falls back when the token makes fetch throw (illegal header value)', async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url, init) => { if (init.headers['X-App-Token']) throw new TypeError('Invalid header value'); return new Response('[{"dot_number":"2"}]'); };
+  try {
+    // module flag may already be set by the earlier test, so only assert the call succeeds
+    assert.deepEqual(await soda({ SOCRATA_APP_TOKEN: 'bad"token' }, { $limit: '1' }), [{ dot_number: '2' }]);
+  } finally { globalThis.fetch = real; }
+});

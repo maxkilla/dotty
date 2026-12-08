@@ -62,10 +62,12 @@ export async function soda(env, params, { timeout = 8000, retries = 1, dataset =
       if (res.ok) return await res.json();
       err = new Error(`Census ${res.status}`);
       // A bad app token makes Socrata refuse every query. Fall back to anonymous access instead of failing.
-      if (res.status === 403 && useToken) { socrataTokenRejected = true; continue; }
+      if ([400, 401, 403].includes(res.status) && useToken) { socrataTokenRejected = true; continue; }
       if (res.status < 500 && res.status !== 429) break;
     } catch (e) {
       err = e;
+      // A token with characters that are illegal in a header makes fetch throw before sending.
+      if (useToken && e instanceof TypeError) { socrataTokenRejected = true; continue; }
     }
   }
   throw err;
