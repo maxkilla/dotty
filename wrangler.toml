@@ -7,7 +7,13 @@ directory = "./public"
 binding = "ASSETS"
 run_worker_first = ["/api/*"]
 
+# Private call into the sam-gov-mcp Worker for the Federal checks section.
+[[services]]
+binding = "SAM"
+service = "sam-gov-mcp"
+
 # Secrets (never commit):
+#   wrangler secret put SAM_MCP_TOKEN        # same value as sam-gov-mcp's MCP_AUTH_TOKEN; enables Federal checks
 #   wrangler secret put FMCSA_WEB_KEY        # QCMobile webKey (optional; enables live authority/insurance checks)
 #   wrangler secret put SOCRATA_APP_TOKEN    # optional; only needed if Census queries get throttled
 # For local dev put the same names in .dev.vars

@@ -27,7 +27,8 @@ function ic(name) {
   s.append(u);
   return s;
 }
-const SEC_ICON = { 'Signals': 'alert', 'Authority and insurance history': 'doc', 'Who owns this company?': 'users', 'California Motor Carrier Permit': 'road', 'Census record': 'truck', 'DotLookup risk check': 'gauge' };
+const SEC_ICON = { 'Signals': 'alert', 'Authority and insurance history': 'doc', 'Who owns this company?': 'users', 'California Motor Carrier Permit': 'road', 'Census record': 'truck', 'DotLookup risk check': 'gauge', 'Federal checks': 'doc' };
+const healthP = fetch('/api/health').then((r) => r.json()).catch(() => null);
 const LEVEL_ICON = { high: 'alert', medium: 'alert', low: 'info', clear: 'info' };
 
 // Fade sections in as they scroll into view.
@@ -293,6 +294,47 @@ function renderDl(dl) {
       dl.updated ? `, scored ${dl.updated}` : '', '. Scores and flags are leads to review, not findings.'));
 }
 
+// Federal checks load after the main result so a slow SAM call never delays it.
+function fedLeg(leg, clearText, hitText, items, listDate) {
+  if (!leg.checked) return h('li', { class: 'med' }, ic('info'), 'Could not be checked right now.');
+  const hit = leg.excluded || leg.potential;
+  return [
+    h('li', { class: hit ? 'high' : 'ok' }, ic(hit ? 'alert' : 'info'), hit ? hitText : clearText),
+    hit && items.length ? h('li', { class: 'fed-detail' }, h('ul', { class: 'ev' }, items)) : null,
+  ];
+}
+function fedBody(f) {
+  const ex = f.exclusions, of = f.ofac;
+  const exItems = (ex.matches || []).map((m) => h('li', {}, [m.name, m.classification && ` \u00b7 ${m.classification}`, m.agency && ` \u00b7 ${m.agency}`, m.type && ` \u00b7 ${m.type}`,
+    m.since && ` \u00b7 since ${m.since}`, m.until && ` until ${m.until}`].filter(Boolean).join(''),
+    m.url ? [' ', h('a', { href: m.url, target: '_blank', rel: 'noopener noreferrer' }, 'SAM record')] : null));
+  const ofItems = (of.matches || []).map((m) => h('li', {}, [m.name, ` \u00b7 ${m.quality} match`, m.via && ` via ${m.via}`, m.list && ` \u00b7 ${m.list}`, m.programs && m.programs.length && ` \u00b7 ${m.programs.join(', ')}`].filter(Boolean).join('')));
+  return [
+    h('h4', {}, 'SAM.gov exclusions'),
+    h('ul', { class: 'dl-flags' }, fedLeg(ex, 'No active exclusion found under this name.', `Possible active exclusion (${ex.count} record${ex.count === 1 ? '' : 's'}). Verify the company and UEI.`, exItems)),
+    h('h4', {}, 'OFAC sanctions lists'),
+    h('ul', { class: 'dl-flags' }, fedLeg(of, 'No strong name match on the SDN or Consolidated lists.', 'Possible sanctions-list name match. Verify against OFAC\u2019s Sanctions List Search.', ofItems)),
+    h('p', { class: 'fine' }, 'Name screens only: a match can be a different company, and no match is not a clearance. ',
+      'Sources: ', h('a', { href: 'https://sam.gov', target: '_blank', rel: 'noopener noreferrer' }, 'SAM.gov'), ' exclusions and ',
+      h('a', { href: 'https://sanctionssearch.ofac.treas.gov', target: '_blank', rel: 'noopener noreferrer' }, 'OFAC'),
+      of.listDate ? `, lists published ${of.listDate}` : '', '.'),
+  ];
+}
+function renderFederal(c) {
+  const body = h('div', {}, h('p', { class: 'fine', style: 'margin-top:0' }, 'Checking SAM.gov exclusions and OFAC sanctions lists\u2026'));
+  const sec = section('Federal checks', 'checking', true, body);
+  sec.hidden = true;
+  healthP.then((j) => (j && j.federal ? fetch('/api/federal?name=' + encodeURIComponent(c.legalName)).then((r) => (r.ok ? r.json() : null)) : null))
+    .then((f) => {
+      if (!f || !f.available || !sec.isConnected) return;
+      body.replaceChildren(...[fedBody(f)].flat(2).filter(Boolean));
+      const hit = (f.exclusions.checked && f.exclusions.excluded) || (f.ofac.checked && f.ofac.potential);
+      sec.querySelector('.meta').textContent = hit ? 'possible match' : (f.exclusions.checked && f.ofac.checked ? 'no matches' : 'partly checked');
+      sec.hidden = false;
+    }).catch(() => {});
+  return sec;
+}
+
 function renderCarrier(d) {
   const c = d.carrier;
   const disp = displayLevel(d);
@@ -314,6 +356,7 @@ function renderCarrier(d) {
     section('Signals', d.signals.length ? d.signals.length + (d.signals.length === 1 ? ' signal' : ' signals') : 'none', true,
       d.signals.length ? d.signals.map((s) => signal(s, disp.level === 'clear')) : h('p', { class: 'fine' }, 'No signals to report.')),
     renderDl(d.dotlookup),
+    renderFederal(c),
     renderHistory(d.history),
     renderOwnership(c),
     renderCa(d.ca),
@@ -472,4 +515,4 @@ const init = new URL(location.href).searchParams;
 if (init.get('q')) run(init.get('q'), init.get('type') || pageType);
 
 // Bulk check link appears only when the Worker has a DotLookup key.
-fetch('/api/health').then((r) => r.json()).then((j) => { const a = document.getElementById('bulk-link'); if (j && j.bulk && a) a.hidden = false; }).catch(() => {});
+healthP.then((j) => { const a = document.getElementById('bulk-link'); if (j && j.bulk && a) a.hidden = false; });

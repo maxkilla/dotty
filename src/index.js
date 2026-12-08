@@ -5,7 +5,7 @@
 
 import {
   clean, digits, soqlStr, fmtPhone, normPhone, splitStreet, normalizeCarrier, brief, matchAddresses, buildSignals, buildHistory, statusLabel,
-  parseDmvPermits, padCa, normName, parseChpSearch, parseChpTerminal, summarizeChp, normalizeDl, bulkRow, parseDots,
+  parseDmvPermits, padCa, normName, parseChpSearch, parseChpTerminal, summarizeChp, normalizeDl, bulkRow, parseDots, federalName, normalizeFederal,
 } from './lib.js';
 
 const SODA = 'https://data.transportation.gov/resource/';
@@ -548,7 +548,44 @@ export default {
 
     if (request.method !== 'GET') return json({ error: 'Method not allowed' }, 405);
 
-    if (url.pathname === '/api/health') return json({ ok: true, liveFmcsa: Boolean(env.FMCSA_WEB_KEY), bulk: Boolean(env.DOTLOOKUP_KEY) });
+    if (url.pathname === '/api/health') return json({ ok: true, liveFmcsa: Boolean(env.FMCSA_WEB_KEY), bulk: Boolean(env.DOTLOOKUP_KEY), federal: Boolean(env.SAM && env.SAM_MCP_TOKEN) });
+
+    if (url.pathname === '/api/federal') {
+      // SAM.gov exclusions + OFAC name screen, via a service binding to the sam-gov-mcp Worker.
+      if (!env.SAM || !env.SAM_MCP_TOKEN) return json({ error: 'Federal checks are not set up on this site yet.' }, 501);
+      if (env.RL) {
+        const { success } = await env.RL.limit({ key: 'fed:' + (request.headers.get('cf-connecting-ip') || 'anon') });
+        if (!success) return json({ error: 'Too many requests. Wait a minute and try again.' }, 429, { 'retry-after': '60' });
+      }
+      const name = federalName(url.searchParams.get('name'));
+      if (!name) return json({ error: 'Send a company name of 4 to 120 characters.' }, 400);
+      const cache = typeof caches !== 'undefined' ? caches.default : null;
+      const cacheKey = new Request(`${url.origin}/_f/1?name=${encodeURIComponent(name.toUpperCase())}`);
+      if (cache) { const hit = await cache.match(cacheKey); if (hit) return hit; }
+      const call = async (tool, args) => {
+        const res = await env.SAM.fetch('https://sam-gov-mcp.internal/api/tool', {
+          method: 'POST',
+          headers: { authorization: 'Bearer ' + env.SAM_MCP_TOKEN, 'content-type': 'application/json' },
+          body: JSON.stringify({ name: tool, args }),
+          signal: AbortSignal.timeout(12000),
+        });
+        if (!res.ok) throw new Error('http_' + res.status);
+        const j = await res.json();
+        if (!j || !j.data) throw new Error('bad_response');
+        return j.data;
+      };
+      const [e, o] = await Promise.allSettled([
+        call('sam_check_exclusions', { query: name }),
+        call('ofac_screen_entity', { name, minMatchQuality: 'strong', limit: 5 }),
+      ]);
+      const out = normalizeFederal(e.status === 'fulfilled' ? e.value : null, o.status === 'fulfilled' ? o.value : null);
+      if (!out.available) return json({ error: 'Federal checks are temporarily unavailable.' }, 502, { 'cache-control': 'no-store' });
+      const complete = out.exclusions.checked && out.ofac.checked;
+      const res = json({ ...out, name, generatedAt: new Date().toISOString() }, 200,
+        { 'cache-control': complete ? 'public, max-age=3600, s-maxage=86400' : 'no-store' });
+      if (cache && complete) ctx.waitUntil(cache.put(cacheKey, res.clone()));
+      return res;
+    }
 
     if (url.pathname === '/api/lookup') {
       // Optional: bind a Cloudflare rate limiter as RL (see README) to enable per-IP limiting.

@@ -733,3 +733,41 @@ export function parseDots(input, max = 50) {
   }
   return { dots: out.slice(0, max), truncated: out.length > max };
 }
+
+// ---- Federal checks (SAM.gov exclusions + OFAC name screens) -------------
+
+// Company name to screen: collapsed whitespace, 4-120 chars, else ''.
+export function federalName(n) {
+  const s = String(n == null ? '' : n).replace(/\s+/g, ' ').trim();
+  return s.length >= 4 && s.length <= 120 ? s : '';
+}
+
+// Reduce the two SAM-server tool results (either may be null when that leg failed) to what the page shows.
+// A leg that failed is reported as checked:false, never as clear.
+export function normalizeFederal(excl, ofac) {
+  const exclusions = excl && typeof excl === 'object'
+    ? {
+      checked: true,
+      excluded: Boolean(excl.excluded),
+      count: Number(excl.matchCount) || 0,
+      matches: (Array.isArray(excl.records) ? excl.records : []).filter((r) => r && r.isActive !== false).slice(0, 5).map((r) => ({
+        name: r.name || '', classification: r.classification || '', agency: r.excludingAgency || '',
+        type: r.exclusionType || '', since: r.activationDate || null, until: r.terminationDate || null,
+        uei: r.uei || null, url: r.samFapiisUrl || null,
+      })),
+    }
+    : { checked: false };
+  const sanctions = ofac && typeof ofac === 'object'
+    ? {
+      checked: true,
+      potential: ofac.result === 'potential_matches',
+      count: Number(ofac.matchCount) || 0,
+      listDate: (ofac.snapshot && ofac.snapshot.publishedDate) || null,
+      matches: (Array.isArray(ofac.matches) ? ofac.matches : []).filter((m) => m && (m.matchQuality === 'exact' || m.matchQuality === 'strong')).slice(0, 5).map((m) => ({
+        name: m.name || '', via: m.matchedVia || '', quality: m.matchQuality, list: m.list || '',
+        programs: Array.isArray(m.programs) ? m.programs : [], url: m.ofacSearchUrl || null,
+      })),
+    }
+    : { checked: false };
+  return { available: exclusions.checked || sanctions.checked, exclusions, ofac: sanctions };
+}
