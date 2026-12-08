@@ -47,6 +47,7 @@ let socrataTokenRejected = false; // per-isolate: stop sending a token Socrata h
 export async function soda(env, params, { timeout = 8000, retries = 1, dataset = CENSUS } = {}) {
   const url = new URL(`${SODA}${dataset}.json`);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+  url.searchParams.set('$$exclude_system_fields', 'true'); // harmless; also gives a fresh cache key after a cached bad response
   const token = typeof env.SOCRATA_APP_TOKEN === 'string' ? env.SOCRATA_APP_TOKEN.trim() : '';
   let err;
   for (let i = 0; i <= retries + 1; i++) {
@@ -57,7 +58,7 @@ export async function soda(env, params, { timeout = 8000, retries = 1, dataset =
       const res = await fetch(url, {
         headers,
         signal: AbortSignal.timeout(timeout),
-        cf: { cacheTtl: 3600, cacheEverything: true },
+        cf: { cacheTtl: 3600, cacheEverything: true, cacheTtlByStatus: { '200-299': 3600, '300-599': -1 } },
       });
       if (res.ok) return await res.json();
       err = new Error(`Census ${res.status}`);
@@ -121,7 +122,7 @@ async function dmvPermits(env, field, value) {
       res = await fetch(url, {
         headers: { accept: 'text/csv', 'user-agent': 'Dotty carrier lookup (dotty.cleverghosts.com)' },
         signal: AbortSignal.timeout(7000),
-        cf: { cacheTtl: 3600, cacheEverything: true },
+        cf: { cacheTtl: 3600, cacheEverything: true, cacheTtlByStatus: { '200-299': 3600, '300-599': -1 } },
       });
       if (res.ok || (res.status < 500 && res.status !== 429)) break;
     } catch (e) {
