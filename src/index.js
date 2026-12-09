@@ -50,8 +50,11 @@ export async function soda(env, params, { timeout = 8000, retries = 1, dataset =
   url.searchParams.set('$$exclude_system_fields', 'true'); // harmless; also gives a fresh cache key after a cached bad response
   const token = typeof env.SOCRATA_APP_TOKEN === 'string' ? env.SOCRATA_APP_TOKEN.trim() : '';
   let err;
-  for (let i = 0; i <= retries + 1; i++) {
+  let attempts = 0;
+  let guard = 0;
+  while (attempts <= retries && guard++ < retries + 3) {
     const headers = { accept: 'application/json' };
+    attempts++;
     const useToken = token && !socrataTokenRejected;
     if (useToken) headers['X-App-Token'] = token;
     try {
@@ -63,12 +66,12 @@ export async function soda(env, params, { timeout = 8000, retries = 1, dataset =
       if (res.ok) return await res.json();
       err = new Error(`Census ${res.status}`);
       // A bad app token makes Socrata refuse every query. Fall back to anonymous access instead of failing.
-      if ([400, 401, 403].includes(res.status) && useToken) { socrataTokenRejected = true; continue; }
+      if ([400, 401, 403].includes(res.status) && useToken) { socrataTokenRejected = true; attempts--; continue; }
       if (res.status < 500 && res.status !== 429) break;
     } catch (e) {
       err = e;
       // A token with characters that are illegal in a header makes fetch throw before sending.
-      if (useToken && e instanceof TypeError) { socrataTokenRejected = true; continue; }
+      if (useToken && e instanceof TypeError) { socrataTokenRejected = true; attempts--; continue; }
     }
   }
   throw err;
@@ -309,6 +312,7 @@ async function crossRef(env, c) {
   const safe = async (label, p) => {
     try { return await p; } catch { errors.push(label); return []; }
   };
+  const sx = (params) => soda(env, params, { timeout: 6000, retries: 0 }); // optional checks: fail fast, never hold up the main result
   const own = `dot_number != ${c.dot}`;
   const list = (xs) => xs.map(soqlStr).join(',');
   const uniq = (xs) => [...new Set(xs.filter(Boolean))];
@@ -322,27 +326,27 @@ async function crossRef(env, c) {
 
   const [phone, addr, name, officer, email, prior] = await Promise.all([
     phones.length
-      ? safe('phone', soda(env, { $select: BRIEF_FIELDS, $limit: '51',
+      ? safe('phone', sx({ $select: BRIEF_FIELDS, $limit: '51',
           $where: `(phone in (${list(phones)}) OR cell_phone in (${list(phones)})) AND ${own}` }))
       : [],
     canAddr
-      ? safe('address', soda(env, { $select: BRIEF_FIELDS, $limit: '300',
+      ? safe('address', sx({ $select: BRIEF_FIELDS, $limit: '300',
           $where: `phy_zip like ${soqlStr(zip5 + '%')} AND phy_street like ${soqlStr(num + '%')} AND ${own}` }))
       : [],
     names.length
-      ? safe('name', soda(env, { $select: BRIEF_FIELDS, $limit: '51',
+      ? safe('name', sx({ $select: BRIEF_FIELDS, $limit: '51',
           $where: `(upper(legal_name) in (${list(names)}) OR upper(dba_name) in (${list(names)})) AND ${own}` }))
       : [],
     c.officers.length && c.state
-      ? safe('officer', soda(env, { $select: BRIEF_FIELDS, $limit: '51',
+      ? safe('officer', sx({ $select: BRIEF_FIELDS, $limit: '51',
           $where: `(upper(company_officer_1) in (${list(c.officers)}) OR upper(company_officer_2) in (${list(c.officers)})) AND phy_state=${soqlStr(c.state)} AND ${own}` }))
       : [],
     c.email
-      ? safe('email', soda(env, { $select: BRIEF_FIELDS, $limit: '51',
+      ? safe('email', sx({ $select: BRIEF_FIELDS, $limit: '51',
           $where: `upper(email_address)=${soqlStr(c.email.toUpperCase())} AND ${own}` }))
       : [],
     c.priorRevoke.flag && c.priorRevoke.dot
-      ? safe('prior', soda(env, { $select: BRIEF_FIELDS, $where: `dot_number=${Number(c.priorRevoke.dot)}`, $limit: '1' }))
+      ? safe('prior', sx({ $select: BRIEF_FIELDS, $where: `dot_number=${Number(c.priorRevoke.dot)}`, $limit: '1' }))
       : [],
   ]);
 
@@ -629,7 +633,7 @@ export default {
         // Overall deadline so a slow upstream cannot hang the page.
         r = await Promise.race([
           lookup(env, url.searchParams.get('q'), url.searchParams.get('type') || 'auto'),
-          new Promise((_, rej) => setTimeout(() => rej(new Error('deadline')), 22000)),
+          new Promise((_, rej) => setTimeout(() => rej(new Error('deadline')), 28000)),
         ]);
       } catch (e) {
         return (await serveStale()) || json({ error: 'FMCSA data is temporarily unavailable. Try again in a minute.', detail: String((e && e.message) || e).slice(0, 80) }, 502);
