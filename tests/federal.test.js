@@ -93,3 +93,22 @@ test('soda falls back when the token makes fetch throw (illegal header value)', 
     assert.deepEqual(await soda({ SOCRATA_APP_TOKEN: 'bad"token' }, { $limit: '1' }), [{ dot_number: '2' }]);
   } finally { globalThis.fetch = real; }
 });
+
+import { readFileSync } from 'node:fs';
+test('lookup falls back to DotLookup when the FMCSA census is unavailable', async () => {
+  const fx = readFileSync(new URL('./fixtures/dl-carrier.json', import.meta.url), 'utf8');
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('api.dotlookup.dev/v1/carriers/365109') && !u.includes('risk-history')) return new Response(fx);
+    return new Response('nope', { status: u.includes('data.transportation.gov') ? 429 : 500 });
+  };
+  try {
+    const res = await worker.fetch(new Request('https://x.test/api/lookup?q=365109&type=dot'), {}, { waitUntil() {} });
+    const j = await res.json();
+    assert.equal(res.status, 200);
+    assert.equal(j.meta.degraded, true);
+    assert.equal(j.carrier.dot, 365109);
+    assert.equal(j.carrier.legalName, 'A & S METAL RECYCLING, INC.');
+  } finally { globalThis.fetch = real; }
+});

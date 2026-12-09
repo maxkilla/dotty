@@ -303,6 +303,25 @@ async function dlCarrier(env, dot) {
   }
 }
 
+// When the FMCSA census (Socrata) is down or throttled, build a reduced census row from DotLookup so the page still shows something.
+async function dlRows(env, dot) {
+  try {
+    const res = await dlFetch(env, `/carriers/${Number(dot)}`, { cf: { cacheTtl: 21600, cacheEverything: true } });
+    if (!res.ok) return null;
+    const c = await res.json();
+    if (!c || !c.dot_number) return null;
+    const auth = c.authority || {};
+    const active = (v) => (String(v || '').toUpperCase() === 'ACTIVE' ? 'A' : 'I');
+    return [{
+      dot_number: String(c.dot_number), legal_name: c.legal_name || '',
+      status_code: String(c.status || '').toUpperCase() === 'ACTIVE' ? 'A' : 'I',
+      docket1prefix: c.mc_number ? 'MC' : '', docket1: c.mc_number ? String(c.mc_number) : '', docket1_status_code: active(auth.status),
+      power_units: c.fleet && c.fleet.power_units, total_drivers: c.fleet && c.fleet.drivers,
+      mcs150_date: c.mcs150 && c.mcs150.date, phy_city: c.address && c.address.city, phy_state: c.address && c.address.state,
+    }];
+  } catch { return null; }
+}
+
 async function bulkCheck(env, dots) {
   const res = await dlFetch(env, '/carriers/bulk', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ dot_numbers: dots }),
@@ -416,6 +435,15 @@ async function lookup(env, rawQ, type) {
   const q = clean(rawQ).slice(0, 80);
   if (!q) return { status: 400, body: { error: 'Enter a DOT number, MC number, company name, phone, email or address.' } };
   const p = parseQuery(q, type);
+  let degraded = false;
+  const byDotSafe = async (dot) => {
+    try { return await byDot(env, dot); } catch (e) {
+      const rows = await dlRows(env, dot);
+      if (!rows) throw e;
+      degraded = true;
+      return rows;
+    }
+  };
   if (p.kind === 'bad') return { status: 400, body: { error: 'Could not read that. Try a DOT number, an MC number like MC123456, a phone, an email, or at least 3 letters of a name.' } };
 
   if (p.kind === 'phone' || p.kind === 'email' || p.kind === 'address') {
@@ -476,10 +504,10 @@ async function lookup(env, rawQ, type) {
         },
       };
     }
-  } else if (p.kind === 'dot') rows = await byDot(env, p.value);
+  } else if (p.kind === 'dot') rows = await byDotSafe(p.value);
   else if (p.kind === 'docket') rows = await byDocket(env, p.prefix, p.value);
   else if (p.kind === 'number') {
-    rows = await byDot(env, p.value);
+    rows = await byDotSafe(p.value);
     searchedAs = 'dot';
     if (!rows.length) { rows = await byDocket(env, 'MC', p.value); searchedAs = 'mc'; }
   } else {
@@ -498,12 +526,13 @@ async function lookup(env, rawQ, type) {
   if (!rows.length) return { status: 404, body: { error: `No FMCSA record found for "${q}".`, searchedAs } };
 
   const carrier = normalizeCarrier(rows[0]);
+  const noXref = { errors: ['census unavailable'], truncated: {}, phone: [], address: { same: [], building: [] }, name: [], officer: [], email: [], priorRevoke: null };
   const [xref, qc, history, ca, dl] = await Promise.all([
-    crossRef(env, carrier), qcCarrier(env, carrier.dot), historyData(env, carrier), preCa ? preCa : caForCarrier(env, carrier, chpRow), dlCarrier(env, carrier.dot),
+    degraded ? noXref : crossRef(env, carrier), qcCarrier(env, carrier.dot), historyData(env, carrier), preCa ? preCa : caForCarrier(env, carrier, chpRow), dlCarrier(env, carrier.dot),
   ]);
   const { signals, level } = buildSignals({ carrier, qc, xref, history });
 
-  const partial = xref.errors.length > 0 || history.errors.length > 0 || (!qc.available && qc.reason !== 'not_configured') || (ca && ca.available === false) || dl.available === false;
+  const partial = degraded || xref.errors.length > 0 || history.errors.length > 0 || (!qc.available && qc.reason !== 'not_configured') || (ca && ca.available === false) || dl.available === false;
   return {
     status: 200,
     cacheable: !partial,
@@ -539,6 +568,7 @@ async function lookup(env, rawQ, type) {
         liveFmcsa: qc.available ? 'ok' : qc.reason,
         dotlookup: dl.available ? 'ok' : dl.reason,
         crossRefErrors: xref.errors,
+        degraded,
         historyErrors: history.errors,
         generatedAt: new Date().toISOString(),
       },

@@ -378,7 +378,8 @@ function renderCarrier(d) {
       'Source: FMCSA Company Census File, refreshed daily from a database about 24 hours old. ',
       d.meta && d.meta.generatedAt ? `Checked ${fmtChecked(d.meta.generatedAt)}. ` : '',
       d.meta.liveFmcsa === 'ok' ? 'Live FMCSA authority check included. ' : 'Live FMCSA authority check not included. ',
-      d.meta.crossRefErrors.length ? `Some cross-checks failed (${d.meta.crossRefErrors.join(', ')}); results may be incomplete. ` : '',
+      d.meta.degraded ? 'FMCSA census data was unavailable, so this record comes from DotLookup and has no address, phone or officer cross-checks. ' : '',
+      d.meta.crossRefErrors.length && !d.meta.degraded ? `Some cross-checks failed (${d.meta.crossRefErrors.join(', ')}); results may be incomplete. ` : '',
       'Registration data is self-reported and can lag reality. Dotty is not affiliated with FMCSA.'),
   ];
 }
