@@ -44,7 +44,10 @@ const json = (body, status = 200, headers = {}) =>
 
 // Socrata latency is erratic, so every query gets a short timeout and one retry.
 let socrataTokenRejected = false; // per-isolate: stop sending a token Socrata has refused
-export async function soda(env, params, { timeout = 8000, retries = 1, dataset = CENSUS } = {}) {
+// Slow queries that gave up waiting keep running here so their result lands in the edge cache for the next view.
+export const warming = [];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+export async function soda(env, params, { timeout = 8000, retries = 1, dataset = CENSUS, soft = false } = {}) {
   const url = new URL(`${SODA}${dataset}.json`);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
   url.searchParams.set('$$exclude_system_fields', 'true'); // harmless; also gives a fresh cache key after a cached bad response
@@ -58,16 +61,25 @@ export async function soda(env, params, { timeout = 8000, retries = 1, dataset =
     const useToken = token && !socrataTokenRejected;
     if (useToken) headers['X-App-Token'] = token;
     try {
-      const res = await fetch(url, {
+      const pending = fetch(url, {
         headers,
-        signal: AbortSignal.timeout(timeout),
-        cf: { cacheTtl: 3600, cacheEverything: true, cacheTtlByStatus: { '200-299': 3600, '300-599': -1 } },
+        signal: AbortSignal.timeout(soft ? 60000 : timeout),
+        cf: { cacheTtl: 86400, cacheEverything: true, cacheTtlByStatus: { '200-299': 86400, '300-599': -1 } },
       });
+      let res;
+      if (soft) {
+        let timer;
+        const late = new Promise((r) => { timer = setTimeout(() => r(null), timeout); });
+        res = await Promise.race([pending, late]);
+        clearTimeout(timer);
+        if (!res) { warming.push(pending.then((r) => r.arrayBuffer()).catch(() => {})); throw new Error('timeout'); }
+      } else res = await pending;
       if (res.ok) return await res.json();
       err = new Error(`Census ${res.status}`);
       // A bad app token makes Socrata refuse every query. Fall back to anonymous access instead of failing.
       if ([400, 401, 403].includes(res.status) && useToken) { socrataTokenRejected = true; attempts--; continue; }
-      if (res.status < 500 && res.status !== 429) break;
+      if (res.status === 429) await sleep(700);
+      else if (res.status < 500) break;
     } catch (e) {
       err = e;
       // A token with characters that are illegal in a header makes fetch throw before sending.
@@ -312,7 +324,7 @@ async function crossRef(env, c) {
   const safe = async (label, p) => {
     try { return await p; } catch { errors.push(label); return []; }
   };
-  const sx = (params) => soda(env, params, { timeout: 6000, retries: 0 }); // optional checks: fail fast, never hold up the main result
+  const sx = (params) => soda(env, params, { timeout: 6000, retries: 0, soft: true }); // optional checks: fail fast, never hold up the main result
   const own = `dot_number != ${c.dot}`;
   const list = (xs) => xs.map(soqlStr).join(',');
   const uniq = (xs) => [...new Set(xs.filter(Boolean))];
@@ -536,6 +548,12 @@ async function lookup(env, rawQ, type) {
 
 export default {
   async fetch(request, env, ctx) {
+    try { return await handle(request, env, ctx); } finally { if (warming.length && ctx && ctx.waitUntil) ctx.waitUntil(Promise.allSettled(warming.splice(0))); }
+  },
+};
+
+const handler = {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname === '/api/bulk') {
       if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
@@ -650,3 +668,5 @@ export default {
     return env.ASSETS ? env.ASSETS.fetch(request) : json({ error: 'Not found' }, 404);
   },
 };
+
+function handle(request, env, ctx) { return handler.fetch(request, env, ctx); }
